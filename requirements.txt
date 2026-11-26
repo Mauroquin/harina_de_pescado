@@ -1,0 +1,11 @@
+beautifulsoup4
+lxml
+numpy
+pandas
+plotly
+requests
+scikit-learn
+scipy
+selenium
+statsmodels
+streamlit
