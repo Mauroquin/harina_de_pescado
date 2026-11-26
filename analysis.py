@@ -8,6 +8,8 @@ regresion lineal del proyecto.
 
 from __future__ import annotations
 
+import copy as _copy
+from functools import wraps as _wraps
 from pathlib import Path
 
 import numpy as np
@@ -1282,3 +1284,67 @@ if __name__ == "__main__":
         print(temporadas[["anio", "temporada", "inicio", "fin", "desembarque_t",
                           "oni_medio", "oni_max", "pct_del_ano", "oficial",
                           "completa"]].round(2).to_string(index=False))
+
+
+_MEMO_ANALISIS = {}
+_FIRMAS_DATOS = {}
+
+
+def _firma_datos(datos: dict) -> tuple:
+    identificador = id(datos)
+    registro = _FIRMAS_DATOS.get(identificador)
+    if registro is not None and registro[0] is datos:
+        return registro[1]
+    partes = []
+    for nombre, tabla in datos.items():
+        if isinstance(tabla, pd.DataFrame):
+            partes.append((
+                nombre, tuple(tabla.columns), len(tabla),
+                int(pd.util.hash_pandas_object(tabla, index=True).sum()),
+            ))
+        else:
+            partes.append((nombre, repr(tabla)))
+    firma = tuple(partes)
+    _FIRMAS_DATOS[identificador] = (datos, firma)
+    return firma
+
+
+def _normalizar_clave(valor):
+    if isinstance(valor, list):
+        return tuple(_normalizar_clave(item) for item in valor)
+    if isinstance(valor, tuple):
+        return tuple(_normalizar_clave(item) for item in valor)
+    if isinstance(valor, dict):
+        return tuple(sorted(
+            (clave, _normalizar_clave(item)) for clave, item in valor.items()
+        ))
+    return valor
+
+
+def _cachear_analisis(func):
+    @_wraps(func)
+    def envoltorio(datos, *args, **kwargs):
+        clave = (
+            func.__name__, _firma_datos(datos),
+            tuple(_normalizar_clave(arg) for arg in args),
+            tuple(sorted((clave, _normalizar_clave(valor))
+                         for clave, valor in kwargs.items())),
+        )
+        if clave not in _MEMO_ANALISIS:
+            if len(_MEMO_ANALISIS) >= 512:
+                _MEMO_ANALISIS.clear()
+            _MEMO_ANALISIS[clave] = func(datos, *args, **kwargs)
+        return _copy.deepcopy(_MEMO_ANALISIS[clave])
+
+    return envoltorio
+
+
+for _nombre in (
+    "serie_consolidada", "correlaciones_captura", "serie_enso",
+    "comparacion_fases", "serie_anual_enso", "ajuste_anual_enso",
+    "correlacion_enso", "serie_temporadas", "comparativo_anual_enso",
+    "desembarque_periodo_equivalente", "analisis_pandemia",
+    "analisis_economico", "analisis_climatico", "analisis_comercial",
+    "respuesta_pregunta_central", "resumen_ejecutivo",
+):
+    globals()[_nombre] = _cachear_analisis(globals()[_nombre])

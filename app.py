@@ -93,6 +93,78 @@ def cargar(db_path: str) -> dict[str, pd.DataFrame]:
     return analysis.cargar_datos(db_path)
 
 
+def _linea_tendencia(figura: go.Figure, tabla: pd.DataFrame, x: str, y: str,
+                     color: str = "#6b7280", grupo: str | None = None) -> go.Figure:
+    def agregar(sub: pd.DataFrame, nombre: str) -> None:
+        par = sub[[x, y]].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(par) < 2:
+            return
+        pendiente, intercepto = np.polyfit(
+            par[x].to_numpy(float), par[y].to_numpy(float), 1,
+        )
+        xs = np.linspace(float(par[x].min()), float(par[x].max()), 100)
+        figura.add_trace(go.Scatter(
+            x=xs, y=pendiente * xs + intercepto, mode="lines", name=nombre,
+            line=dict(color=color, dash="dash"), hoverinfo="skip",
+        ))
+
+    if grupo and grupo in tabla.columns:
+        for valor, sub in tabla.groupby(grupo, dropna=False):
+            agregar(sub, f"Tendencia {valor}")
+    else:
+        agregar(tabla, "Tendencia")
+    return figura
+
+
+@st.cache_data(show_spinner=False, max_entries=128)
+def _figura_mapa(geo: pd.DataFrame, anio_mapa: int | None,
+                 modo_mapa: str) -> go.Figure:
+    por_anio = modo_mapa == "Por año" and anio_mapa is not None
+    sub = geo[geo["anio"] == anio_mapa] if por_anio else geo
+    max_t = float(sub["toneladas"].max()) if not sub.empty else 1.0
+    etiquetas = {
+        "toneladas": "Captura (t)",
+        "millones_t": "Captura (mill. t)",
+        "zona": "Zona",
+        "anio": "Año",
+    }
+    comun = dict(
+        lat="lat", lon="lon", size="toneladas", color="toneladas",
+        hover_name="zona", size_max=50, color_continuous_scale="Blues",
+        labels=etiquetas,
+        title=(f"Zonas de captura y cantidad — {anio_mapa}" if por_anio
+               else "Zonas de captura y cantidad por año"),
+        projection="natural earth",
+    )
+    if por_anio:
+        figura = px.scatter_geo(
+            sub,
+            hover_data={"anio": True, "lat": False, "lon": False,
+                        "toneladas": ":,.0f", "millones_t": ":.2f"},
+            **comun,
+        )
+    else:
+        figura = px.scatter_geo(
+            sub,
+            animation_frame="anio",
+            hover_data={"lat": False, "lon": False,
+                        "toneladas": ":,.0f", "millones_t": ":.2f"},
+            range_color=[0, max_t] if max_t > 0 else None,
+            **comun,
+        )
+    figura.update_geos(
+        visible=True, showcountries=True, countrycolor="#cbd5e1",
+        showcoastlines=True, coastlinecolor="#94a3b8",
+        showland=True, landcolor="#f8fafc",
+        showocean=True, oceancolor="#e0f2fe",
+        lataxis_range=[-19, 0], lonaxis_range=[-84, -68],
+    )
+    figura.update_layout(
+        margin=dict(l=0, r=0, t=40, b=0), coloraxis_colorbar_title="t",
+    )
+    return figura
+
+
 def formato_variacion(valor: float | None) -> str:
     if valor is None:
         return "sin dato"
@@ -262,13 +334,15 @@ def _escena_2(datos: dict[str, pd.DataFrame]) -> None:
     tabla = completos.loc[desde:2025].dropna(subset=[x, "captura_t"]).copy()
     prueba = analysis.test_oni_desembarque(tabla, x=x, y="captura_t")
 
+    puntos = tabla.reset_index()
     figura = px.scatter(
-        tabla.reset_index(), x=x, y="captura_t", trendline="ols",
+        puntos, x=x, y="captura_t",
         hover_data={"anio": True, x: ":.2f", "captura_t": ":,.0f"},
         labels={x: f"{indicador} del año (°C)",
                 "captura_t": "Desembarque anual (t)"},
         title=f"Desembarque anual vs. {indicador.lower()}, {ventana}",
     )
+    _linea_tendencia(figura, puntos, x, "captura_t")
     figura.update_traces(
         marker=dict(size=11, color="#2563eb", line=dict(width=1, color="white")),
         selector=dict(mode="markers"),
@@ -350,14 +424,16 @@ def _escena_3(datos: dict[str, pd.DataFrame]) -> None:
     modelo = analysis.regresion_exportaciones_captura(datos, rezago=rezago)
     r = float(par["captura_rezagada"].corr(par["exportado_t"]))
 
+    puntos = par.reset_index()
     figura = px.scatter(
-        par.reset_index(), x="captura_rezagada", y="exportado_t", trendline="ols",
+        puntos, x="captura_rezagada", y="exportado_t",
         labels={
             "captura_rezagada": f"Captura de anchoveta hace {rezago} mes(es) (t)",
             "exportado_t": "Volumen exportado (t)",
         },
         title=f"Exportaciones vs. captura rezagada {rezago} mes(es)",
     )
+    _linea_tendencia(figura, puntos, "captura_rezagada", "exportado_t")
     figura.update_xaxes(tickformat=",.0f")
     figura.update_yaxes(tickformat=",.0f")
     st.plotly_chart(
@@ -609,13 +685,15 @@ def _escena_5(datos: dict[str, pd.DataFrame]) -> None:
     )
     sigma = float(residuos.std(ddof=2))
 
+    puntos = anual.reset_index()
     figura = px.scatter(
-        anual.reset_index(), x="oni", y="captura_t", trendline="ols",
+        puntos, x="oni", y="captura_t",
         hover_data={"anio": True, "oni": ":.2f", "captura_t": ":,.0f"},
         labels={"oni": "ONI promedio anual (°C)",
                 "captura_t": "Captura anual (t)"},
         title="Captura anual vs. ONI: historia y escenario",
     )
+    _linea_tendencia(figura, puntos, "oni", "captura_t")
     figura.update_traces(
         marker=dict(size=11, color="#2563eb", line=dict(width=1, color="white")),
         selector=dict(mode="markers"),
@@ -1010,17 +1088,25 @@ def main() -> None:
         exportaciones["fecha"], captura["fecha"],
     ])
     minimo, maximo = fechas.min().date(), fechas.max().date()
-    rango = st.sidebar.date_input("Rango de fechas", (minimo, maximo),
-                                  min_value=minimo, max_value=maximo)
 
-    productos = sorted(produccion["producto"].unique())
-    producto_sel = st.sidebar.multiselect("Producto", productos, default=productos)
-
-    zonas = sorted(captura["zona"].unique())
-    zona_sel = st.sidebar.multiselect("Zona de captura", zonas, default=zonas)
-
-    paises = sorted(exportaciones["pais_destino"].unique())
-    pais_sel = st.sidebar.multiselect("País destino", paises, default=paises)
+    with st.sidebar.form("filtros_explorar", clear_on_submit=False):
+        rango = st.date_input(
+            "Rango de fechas", (minimo, maximo),
+            min_value=minimo, max_value=maximo, key="rango_fechas",
+        )
+        productos = sorted(produccion["producto"].unique())
+        producto_sel = st.multiselect(
+            "Producto", productos, default=productos, key="producto_sel",
+        )
+        zonas = sorted(captura["zona"].unique())
+        zona_sel = st.multiselect(
+            "Zona de captura", zonas, default=zonas, key="zona_sel",
+        )
+        paises = sorted(exportaciones["pais_destino"].unique())
+        pais_sel = st.multiselect(
+            "País destino", paises, default=paises, key="pais_sel",
+        )
+        st.form_submit_button("Aplicar filtros", use_container_width=True)
 
     if isinstance(rango, tuple) and len(rango) == 2:
         inicio, fin = pd.Timestamp(rango[0]), pd.Timestamp(rango[1])
@@ -1157,81 +1243,11 @@ def main() -> None:
 
         col_m1, col_m2 = st.columns([1.25, 1])
         with col_m1:
-            if modo_mapa == "Por año" and anio_mapa is not None:
-                geo = mapa_base[mapa_base["anio"] == anio_mapa].dropna(subset=["lat", "lon"]).copy()
-                titulo_mapa = f"Zonas de captura y cantidad — {anio_mapa}"
-                fig_mapa = px.scatter_geo(
-                    geo,
-                    lat="lat",
-                    lon="lon",
-                    size="toneladas",
-                    color="toneladas",
-                    hover_name="zona",
-                    hover_data={
-                        "anio": True,
-                        "lat": False,
-                        "lon": False,
-                        "toneladas": ":,.0f",
-                        "millones_t": ":.2f",
-                    },
-                    size_max=50,
-                    color_continuous_scale="Blues",
-                    labels={
-                        "toneladas": "Captura (t)",
-                        "millones_t": "Captura (mill. t)",
-                        "zona": "Zona",
-                        "anio": "Año",
-                    },
-                    title=titulo_mapa,
-                    projection="natural earth",
-                )
-            else:
-                geo = mapa_base.dropna(subset=["lat", "lon"]).copy()
-                max_t = float(geo["toneladas"].max()) if not geo.empty else 1.0
-                fig_mapa = px.scatter_geo(
-                    geo,
-                    lat="lat",
-                    lon="lon",
-                    size="toneladas",
-                    color="toneladas",
-                    animation_frame="anio",
-                    hover_name="zona",
-                    hover_data={
-                        "lat": False,
-                        "lon": False,
-                        "toneladas": ":,.0f",
-                        "millones_t": ":.2f",
-                    },
-                    size_max=50,
-                    color_continuous_scale="Blues",
-                    range_color=[0, max_t] if max_t > 0 else None,
-                    labels={
-                        "toneladas": "Captura (t)",
-                        "millones_t": "Captura (mill. t)",
-                        "zona": "Zona",
-                        "anio": "Año",
-                    },
-                    title="Zonas de captura y cantidad por año",
-                    projection="natural earth",
-                )
-
+            geo = mapa_base.dropna(subset=["lat", "lon"]).copy()
             if geo.empty:
                 st.info("No hay coordenadas definidas para las zonas seleccionadas.")
             else:
-                fig_mapa.update_geos(
-                    visible=True,
-                    showcountries=True,
-                    countrycolor="#cbd5e1",
-                    showcoastlines=True,
-                    coastlinecolor="#94a3b8",
-                    showland=True,
-                    landcolor="#f8fafc",
-                    showocean=True,
-                    oceancolor="#e0f2fe",
-                    lataxis_range=[-19, 0],
-                    lonaxis_range=[-84, -68],
-                )
-                fig_mapa.update_layout(margin=dict(l=0, r=0, t=40, b=0), coloraxis_colorbar_title="t")
+                fig_mapa = _figura_mapa(geo, anio_mapa, modo_mapa)
                 st.plotly_chart(
                     fig_mapa,
                     width="stretch",
@@ -1298,10 +1314,12 @@ def main() -> None:
             f"captura_t-{abs(mejor['rezago'])}": serie["captura_t"].shift(mejor["rezago"]),
             "exportado_t": serie["exportado_t"],
         }).dropna()
-        fig_disp = px.scatter(relacion, x=relacion.columns[0], y="exportado_t",
-                              trendline="ols",
-                              labels={relacion.columns[0]: f"Captura de anchoveta (t) hace {abs(mejor['rezago'])} mes(es)",
-                                      "exportado_t": "Volumen exportado (t)"})
+        fig_disp = px.scatter(
+            relacion, x=relacion.columns[0], y="exportado_t",
+            labels={relacion.columns[0]: f"Captura de anchoveta (t) hace {abs(mejor['rezago'])} mes(es)",
+                    "exportado_t": "Volumen exportado (t)"},
+        )
+        _linea_tendencia(fig_disp, relacion, relacion.columns[0], "exportado_t")
         st.plotly_chart(fig_disp, width="stretch",
                         alt="Relación entre la captura de anchoveta rezagada y el volumen exportado")
 
@@ -1468,23 +1486,24 @@ def main() -> None:
 
             col_preg_a, col_preg_b = st.columns(2)
             with col_preg_a:
+                puntos_pregunta = anual_pregunta.reset_index()
                 fig_preg_captura = px.scatter(
-                    anual_pregunta.reset_index(), x="oni", y="captura_t",
-                    trendline="ols", hover_data=["anio"],
+                    puntos_pregunta, x="oni", y="captura_t", hover_data=["anio"],
                     labels={"oni": "ONI promedio del año (°C)",
                             "captura_t": "Captura anual (t)"},
                     title="Captura anual vs. ONI, 2017–2025",
                 )
+                _linea_tendencia(fig_preg_captura, puntos_pregunta, "oni", "captura_t")
                 st.plotly_chart(fig_preg_captura, width="stretch",
                                 alt="Dispersión de la captura anual frente al ONI promedio, 2017 a 2025")
             with col_preg_b:
                 fig_preg_produccion = px.scatter(
-                    anual_pregunta.reset_index(), x="oni", y="produccion_t",
-                    trendline="ols", hover_data=["anio"],
+                    puntos_pregunta, x="oni", y="produccion_t", hover_data=["anio"],
                     labels={"oni": "ONI promedio del año (°C)",
                             "produccion_t": "Producción anual (t)"},
                     title="Producción de harina vs. ONI, 2017–2025",
                 )
+                _linea_tendencia(fig_preg_produccion, puntos_pregunta, "oni", "produccion_t")
                 st.plotly_chart(fig_preg_produccion, width="stretch",
                                 alt="Dispersión de la producción anual de harina frente al ONI promedio, 2017 a 2025")
             st.caption(
@@ -1613,13 +1632,14 @@ def main() -> None:
         with col_enso_b:
             anual = analysis.serie_anual_enso(datos_filtrados)
             if len(anual) >= 6:
+                puntos_anuales = anual.reset_index()
                 fig_anual_enso = px.scatter(
-                    anual.reset_index(), x="oni", y="captura_t", trendline="ols",
-                    hover_data=["anio"],
+                    puntos_anuales, x="oni", y="captura_t", hover_data=["anio"],
                     labels={"oni": "ONI promedio del año (°C)",
                             "captura_t": "Captura anual (t)"},
                     title="Captura anual frente al ONI promedio",
                 )
+                _linea_tendencia(fig_anual_enso, puntos_anuales, "oni", "captura_t")
                 st.plotly_chart(fig_anual_enso, width="stretch",
                                 alt="Dispersión de la captura anual frente al ONI promedio del año")
 
@@ -1651,7 +1671,8 @@ def main() -> None:
                         "El Niño para cuantificar su efecto; amplía el rango de fechas."
                     )
 
-        with st.expander("Correlación mensual por rezago (ONI vs. cada variable)"):
+        if st.checkbox("Ver correlación mensual por rezago (ONI vs. cada variable)",
+                       key="ver_rezagos_enso"):
             rezagos_enso = analysis.correlacion_enso(datos_filtrados)
             if not rezagos_enso.empty:
                 fig_rezago_enso = px.line(
@@ -1683,11 +1704,17 @@ def main() -> None:
     if comparativo.empty or temporadas.empty:
         st.info("Sin datos suficientes para el comparativo ENSO–desembarque.")
     else:
-        tab_anual, tab_temporadas, tab_estadistica = st.tabs(
-            ["Vista anual", "Temporadas de pesca", "Relación estadística"]
+        seccion_comparativo = st.segmented_control(
+            "Sección del comparativo",
+            ["Vista anual", "Temporadas de pesca", "Relación estadística"],
+            default="Vista anual",
+            key="seccion_comparativo",
+            label_visibility="collapsed",
         )
+        if seccion_comparativo is None:
+            seccion_comparativo = "Vista anual"
 
-        with tab_anual:
+        if seccion_comparativo == "Vista anual":
             base = st.segmented_control(
                 "Base de comparación",
                 ["Año calendario completo", "Periodo equivalente Ene–Jul"],
@@ -1815,7 +1842,7 @@ def main() -> None:
                 "distintos."
             )
 
-        with tab_temporadas:
+        elif seccion_comparativo == "Temporadas de pesca":
             serie_mensual = analysis.serie_enso(datos).loc["2015-01-01":"2026-12-31"]
             calendario = analysis.calendario_temporadas(datos)
             figura_mensual = make_subplots(specs=[[{"secondary_y": True}]])
@@ -1903,7 +1930,7 @@ def main() -> None:
                 "de las temporadas cerradas."
             )
 
-        with tab_estadistica:
+        elif seccion_comparativo == "Relación estadística":
             st.caption(
                 "Correlación de Pearson entre el indicador ENSO y el desembarque. "
                 "El p-valor indica si la relación es estadísticamente distinguishable "
@@ -1967,13 +1994,14 @@ def main() -> None:
             principal = analysis.test_oni_desembarque(prueba_anual, x="oni",
                                                        y="captura_t")
             if principal["n"] >= 3:
+                puntos_anuales = prueba_anual.reset_index()
                 figura_scatter = px.scatter(
-                    prueba_anual.reset_index(), x="oni", y="captura_t",
-                    trendline="ols", hover_data=["anio"],
+                    puntos_anuales, x="oni", y="captura_t", hover_data=["anio"],
                     labels={"oni": "ONI promedio del año (°C)",
                             "captura_t": "Desembarque anual (t)"},
                     title="Desembarque anual vs. ONI promedio, 2017–2025",
                 )
+                _linea_tendencia(figura_scatter, puntos_anuales, "oni", "captura_t")
                 figura_scatter.update_traces(
                     marker=dict(size=12, color="#2563eb", line=dict(width=1, color="white")))
                 st.plotly_chart(
@@ -2082,12 +2110,18 @@ def main() -> None:
         tabla_base = pandemia["base"]
         tabla_precios = pandemia["precios"]
 
-        tab_oferta, tab_demanda, tab_lectura = st.tabs(
+        seccion_pandemia = st.segmented_control(
+            "Sección del análisis de 2020",
             ["Oferta: desembarque y calendario", "Demanda: precio y exportaciones",
-             "Lectura y límites"]
+             "Lectura y límites"],
+            default="Oferta: desembarque y calendario",
+            key="seccion_pandemia",
+            label_visibility="collapsed",
         )
+        if seccion_pandemia is None:
+            seccion_pandemia = "Oferta: desembarque y calendario"
 
-        with tab_oferta:
+        if seccion_pandemia == "Oferta: desembarque y calendario":
             columnas_anio = tabla_sem.pivot(index="anio", columns="semestre",
                                             values="desembarque_t")
             columnas_anio = columnas_anio.reindex(
@@ -2161,7 +2195,7 @@ def main() -> None:
                 alt="Desembarque semestral de anchoveta por año en toneladas",
             )
 
-        with tab_demanda:
+        elif seccion_pandemia == "Demanda: precio y exportaciones":
             serie_precios = analysis.serie_enso(datos).loc["2018-01-01":"2022-12-31"]
             figura_precio = go.Figure()
             figura_precio.add_trace(go.Scatter(
@@ -2239,7 +2273,7 @@ def main() -> None:
                 alt="Desembarque, exportación, tasa de exportación, precio y ONI por año",
             )
 
-        with tab_lectura:
+        elif seccion_pandemia == "Lectura y límites":
             if not tabla_base.empty:
                 fila_h1 = tabla_base[tabla_base["semestre"] == "Ene-Jun"]
                 fila_h2 = tabla_base[tabla_base["semestre"] == "Jul-Dic"]
@@ -2326,11 +2360,18 @@ def main() -> None:
         st.warning(f"No fue posible construir el analisis integrado: {exc}")
         respuesta_central, eco, clim, com = {}, {}, {}, {}
 
-    tab_eco, tab_clim, tab_com, tab_resp = st.tabs([
-        "Analisis economico", "Analisis climatico", "Analisis comercial", "Respuesta integrada",
-    ])
+    seccion_pregunta = st.segmented_control(
+        "Sección de la pregunta central",
+        ["Analisis economico", "Analisis climatico", "Analisis comercial",
+         "Respuesta integrada"],
+        default="Analisis economico",
+        key="seccion_pregunta",
+        label_visibility="collapsed",
+    )
+    if seccion_pregunta is None:
+        seccion_pregunta = "Analisis economico"
 
-    with tab_eco:
+    if seccion_pregunta == "Analisis economico":
         st.markdown("#### Cuanto dinero deja de generar Peru cuando disminuye la captura")
         resumen_eq = eco.get("resumen_ene_jul", {}) if isinstance(eco, dict) else {}
         if resumen_eq:
@@ -2405,7 +2446,7 @@ def main() -> None:
             fig_eq.update_traces(marker_color=["#f59e0b" if int(a) == int(comp_eq["anio"].max()) else "#2563eb" for a in comp_eq["anio"]])
             st.plotly_chart(fig_eq, width="stretch", alt="Valor FOB Ene-Jul por ano en base comparable")
 
-    with tab_clim:
+    elif seccion_pregunta == "Analisis climatico":
         st.markdown("#### Como se comportan las capturas durante El Nino, La Nina y condiciones neutrales")
         resumen_fases = clim.get("resumen_fases", pd.DataFrame()) if isinstance(clim, dict) else pd.DataFrame()
         if not resumen_fases.empty and "captura_promedio_t" in resumen_fases.columns:
@@ -2449,11 +2490,13 @@ def main() -> None:
         anual_f = clim.get("resumen_anual", pd.DataFrame()) if isinstance(clim, dict) else pd.DataFrame()
         if not anual_f.empty and {"oni", "captura_t", "fase_anual"}.issubset(anual_f.columns):
             fig_sc = px.scatter(
-                anual_f, x="oni", y="captura_t", color="fase_anual", hover_data=["anio"], trendline="ols",
+                anual_f, x="oni", y="captura_t", color="fase_anual", hover_data=["anio"],
                 color_discrete_map={"El Nino": "#dc2626", "La Nina": "#2563eb", "Neutral": "#6b7280"},
                 labels={"oni": "ONI promedio anual (C)", "captura_t": "Captura anual (t)", "fase_anual": "Fase"},
                 title="Captura anual segun ONI y fase ENSO",
             )
+            _linea_tendencia(fig_sc, anual_f, "oni", "captura_t",
+                             color="#374151", grupo="fase_anual")
             st.plotly_chart(fig_sc, width="stretch", alt="Relacion anual entre ONI, fase ENSO y captura")
 
         temp_f = clim.get("resumen_temporadas", pd.DataFrame()) if isinstance(clim, dict) else pd.DataFrame()
@@ -2470,7 +2513,7 @@ def main() -> None:
                     "fase_temporada": "Fase", "temporadas": "Temporadas", "desembarque_promedio_t": "Desembarque prom. (t)",
                 }), width="stretch", hide_index=True)
 
-    with tab_com:
+    elif seccion_pregunta == "Analisis comercial":
         st.markdown("#### Como cambian los precios, las exportaciones y la dependencia del mercado chino")
         mensual = com.get("mensual", pd.DataFrame()) if isinstance(com, dict) else pd.DataFrame()
         if not mensual.empty and {"fecha", "precio_fob_usd_t", "valor_usd"}.issubset(mensual.columns):
@@ -2522,7 +2565,7 @@ def main() -> None:
                 "por destino (SUNAT) con: `python3 loaders.py --sunat ruta/exportaciones.csv`."
             )
 
-    with tab_resp:
+    elif seccion_pregunta == "Respuesta integrada":
         st.markdown("#### Respuesta integrada a la pregunta central")
         ajuste_cap = respuesta_central.get("ajuste_captura") if isinstance(respuesta_central, dict) else None
         ajuste_val = respuesta_central.get("ajuste_valor") if isinstance(respuesta_central, dict) else None
